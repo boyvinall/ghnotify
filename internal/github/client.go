@@ -14,6 +14,7 @@ import (
 type Client struct {
 	inner        *ghapi.Client
 	host         string
+	graphqlURL   string
 	excludeQuery string // pre-built "-author:X -author:Y" fragment
 }
 
@@ -25,9 +26,11 @@ func NewClient(host, token string, excludeAuthors []string) *Client {
 	tc := oauth2.NewClient(context.Background(), ts)
 
 	var inner *ghapi.Client
+	graphqlURL := "https://api.github.com/graphql"
 	if host == "github.com" {
 		inner = ghapi.NewClient(tc)
 	} else {
+		graphqlURL = "https://" + host + "/api/graphql"
 		inner, _ = ghapi.NewClient(tc).WithEnterpriseURLs(
 			"https://"+host+"/api/v3/",
 			"https://"+host+"/api/uploads/",
@@ -40,7 +43,7 @@ func NewClient(host, token string, excludeAuthors []string) *Client {
 			parts = append(parts, "-author:"+a)
 		}
 	}
-	return &Client{inner: inner, host: host, excludeQuery: strings.Join(parts, " ")}
+	return &Client{inner: inner, host: host, graphqlURL: graphqlURL, excludeQuery: strings.Join(parts, " ")}
 }
 
 // IsUnauthorized reports whether err is a 401 from the GitHub API.

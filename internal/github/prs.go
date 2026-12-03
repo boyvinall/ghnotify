@@ -110,7 +110,7 @@ func (c *Client) FetchPRDetail(ctx context.Context, owner, repo string, number i
 }
 
 func (c *Client) fetchPRDetail(ctx context.Context, owner, repo string, issue *ghapi.Issue) (*PR, error) {
-	number := issue.GetNumber()
+	prNumber := issue.GetNumber()
 
 	// Fetch PR metadata and review list concurrently — neither depends on the other.
 	var ghPR *ghapi.PullRequest
@@ -121,11 +121,11 @@ func (c *Client) fetchPRDetail(ctx context.Context, owner, repo string, issue *g
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		ghPR, _, getPRErr = c.inner.PullRequests.Get(ctx, owner, repo, number)
+		ghPR, _, getPRErr = c.inner.PullRequests.Get(ctx, owner, repo, prNumber)
 	}()
 	go func() {
 		defer wg.Done()
-		reviews, _, listReviewsErr = c.inner.PullRequests.ListReviews(ctx, owner, repo, number, nil)
+		reviews, _, listReviewsErr = c.inner.PullRequests.ListReviews(ctx, owner, repo, prNumber, nil)
 	}()
 	wg.Wait()
 
@@ -133,17 +133,17 @@ func (c *Client) fetchPRDetail(ctx context.Context, owner, repo string, issue *g
 		return nil, getPRErr
 	}
 	if listReviewsErr != nil {
-		slog.Warn("list reviews failed", "owner", owner, "repo", repo, "number", number, "err", listReviewsErr)
+		slog.Warn("list reviews failed", "owner", owner, "repo", repo, "number", prNumber, "err", listReviewsErr)
 	}
 
 	sha := ghPR.GetHead().GetSHA()
-	ciStatus := c.fetchCIStatus(ctx, owner, repo, sha)
+	ciStatus := c.fetchCIStatus(ctx, owner, repo, prNumber)
 
 	return &PR{
 		Server:       c.host,
 		Owner:        owner,
 		Repo:         repo,
-		Number:       number,
+		Number:       prNumber,
 		Title:        ghPR.GetTitle(),
 		URL:          ghPR.GetHTMLURL(),
 		Author:       ghPR.GetUser().GetLogin(),
@@ -156,21 +156,6 @@ func (c *Client) fetchPRDetail(ctx context.Context, owner, repo string, issue *g
 		CommentCount: ghPR.GetComments() + ghPR.GetReviewComments(),
 		UpdatedAt:    ghPR.GetUpdatedAt().Time,
 	}, nil
-}
-
-// fetchCIStatus aggregates modern check runs for the given SHA.
-func (c *Client) fetchCIStatus(ctx context.Context, owner, repo, sha string) CIStatus {
-	if sha == "" {
-		return CIUnknown
-	}
-
-	runs, _, err := c.inner.Checks.ListCheckRunsForRef(ctx, owner, repo, sha,
-		&ghapi.ListCheckRunsOptions{ListOptions: ghapi.ListOptions{PerPage: 100}})
-	if err != nil {
-		runs = nil
-	}
-
-	return aggregateCIStatus(repo, runs)
 }
 
 // --- aggregation helpers -----------------------------------------------------
@@ -204,45 +189,6 @@ func aggregateReviewState(reviews []*ghapi.PullRequestReview) ReviewState {
 		return ReviewApproved
 	}
 	return ReviewPending
-}
-
-func aggregateCIStatus(repo string, runs *ghapi.ListCheckRunsResults) CIStatus {
-	failing, pending, passing := false, false, false
-
-	slog.Debug("aggregating CI status", "repo", repo)
-
-	if runs != nil {
-		for _, run := range runs.CheckRuns {
-			slog.Debug("check run",
-				"repo", repo,
-				"name", run.GetName(),
-				"status", run.GetStatus(),
-				"conclusion", run.GetConclusion(),
-			)
-			switch run.GetConclusion() {
-			case "success", "skipped", "neutral":
-				passing = true
-			case "failure", "cancelled", "timed_out", "action_required":
-				failing = true
-			case "": // still running
-				switch run.GetStatus() {
-				case "in_progress", "queued", "waiting":
-					pending = true
-				}
-			}
-		}
-	}
-
-	switch {
-	case failing:
-		return CIFailing
-	case pending:
-		return CIPending
-	case passing:
-		return CIPassing
-	default:
-		return CIUnknown
-	}
 }
 
 func parseMergeability(pr *ghapi.PullRequest) Mergeability {
